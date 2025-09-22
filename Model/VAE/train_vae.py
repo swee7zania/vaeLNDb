@@ -13,18 +13,16 @@ from trainer_vae import Trainer
 class NpyDataset(Dataset):
     def __init__(self, df, HU_Upper, HU_Lower):
         self.df = df
+        self.paths = df["image_path"].tolist()
         self.HU_Upper = HU_Upper
         self.HU_Lower = HU_Lower
         self.transform = transforms.Compose([transforms.ToTensor()])
 
     def __len__(self):
-        return len(self.df)
+        return len(self.paths)
 
     def __getitem__(self, idx):
-        row = self.df.iloc[idx]
-        img = np.load(row["image_path"])
-
-        # Apply HU window normalization
+        img = np.load(self.paths[idx])
         img = np.where(
             (self.HU_Lower <= img) & (img <= self.HU_Upper),
             (img - self.HU_Lower) / (self.HU_Upper - self.HU_Lower),
@@ -32,19 +30,18 @@ class NpyDataset(Dataset):
         )
         img[img < self.HU_Lower] = 0
         img[img > self.HU_Upper] = 1
-
-        label = int(row["label"])  # 从 CSV 里取 label
-        return self.transform(img), torch.tensor(label, dtype=torch.long)
+        label = self.df["label"].iloc[idx]  # 新增
+        return self.transform(img), label
 
 # 抽取 latent 向量
 def extract_latents(model, dataloader, device):
     model.eval()
     latents = []
     with torch.no_grad():
-        for data, labels in dataloader:      # <-- 解包 tuple
+        for data, _ in dataloader:
             data = data.float().to(device)
-            _, mu, _, _ = model(data)        # 对应你的 forward 输出
-            mu = mu.view(mu.size(0), -1)     # 展平
+            _, mu, _, _ = model(data)  # 这里提取 mu
+            mu = mu.view(mu.size(0), -1)  # 展平：[B, C, 1, 1] -> [B, C]
             latents.append(mu.cpu().numpy())
     return np.concatenate(latents, axis=0)
 
@@ -62,20 +59,22 @@ def train_vae(train_df, val_df, params, epochs, fold, results_path, device):
     # 初始化训练器
     trainer = Trainer(params, device, results_path, model)
     
-    
     # ──────────────────────── Training ────────────────────────
     # 训练模型
-    train_losses, val_losses, ssim_score_list = trainer.train_model(
+    train_losses, val_losses, ssim_score_list, class_train_losses, class_val_losses = trainer.train_model(
         model, params["lr"], epochs, train_loader, val_loader
     )
     
-    # 保存 VAE 模型
+    # 保存 VAE 模型，包括分类损失
     vae_ckpt_path = os.path.join(results_path, f"vae_model_fold{fold}.pth")
     torch.save({
         "state_dict": model.state_dict(),
         "train_losses": train_losses,
         "val_losses": val_losses,
+        "class_train_losses": class_train_losses,
+        "class_val_losses": class_val_losses,
     }, vae_ckpt_path)
+
     # print(f"Saved VAE model to: {vae_ckpt_path}")
     
     # 保存训练图
@@ -94,13 +93,13 @@ def train_vae(train_df, val_df, params, epochs, fold, results_path, device):
     mse_list, mus = [], []
 
     with torch.no_grad():
-        for batch, _ in val_loader: 
+        for batch, _ in val_loader:
             batch = batch.float().to(device)
             recon, alpha, _, _ = model(batch)
             mus.extend(alpha.cpu().numpy())
-    
-            mse_list.append(MSE(batch, recon).item())
 
+            mse_list.append(MSE(batch, recon).item())
+    
     metrics = {
         "mse": float(np.mean(mse_list)),
         "ssim": float(np.mean(ssim_score_list)),

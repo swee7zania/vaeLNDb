@@ -1,5 +1,6 @@
 import os
 os.environ["KMP_DUPLICATE_LIB_OK"] = "TRUE"
+os.environ["OMP_NUM_THREADS"] = "1"  # 限制为单线程
 import sys
 import pandas as pd
 import torch
@@ -9,9 +10,9 @@ from Model.VAE.train_vae import train_vae
 from config import get_best_hyperparams
 
 # ========== 路径配置 ==========
-meta_file = r"D:/aMaster/LNDb_code/Data/Meta/meta_mal_ben.csv"
-image_dir = r"D:/aMaster/LNDb_code/Data/Images"
-results_root = r"D:/aMaster/LNDb_code/Results/vae_resluts_contrast"
+meta_file = r"D:/aMaster/thesis_dataset/LNDb Dataset/Meta/meta_mal_ben.csv"
+image_dir = r"D:/aMaster/thesis_dataset/LNDb Dataset/Images" 
+results_root = r"D:/aMaster/LNDb_code/Results_10fold_GCBlock/vae_resluts/test"
 os.makedirs(results_root, exist_ok=True)
 
 # ========== 加载数据 ==========
@@ -31,7 +32,7 @@ latent_train, latent_val = train_vae(
     train_df=train_df,
     val_df=val_df,
     params=params,
-    epochs=50,
+    epochs=20,
     fold=0,
     results_path=results_root,
     device=device,

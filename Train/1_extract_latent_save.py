@@ -1,4 +1,5 @@
 import os
+os.environ["KMP_DUPLICATE_LIB_OK"] = "TRUE"
 import sys
 import torch
 import numpy as np
@@ -11,14 +12,12 @@ from Model.VAE.vae_model import VAE
 from config import get_best_hyperparams
 
 # ========== 路径配置 ==========
-meta_file = r"D:/aMaster/LNDb_code/Data/Meta/meta_mal_ben.csv"
-image_dir = r"D:/aMaster/LNDb_code/Data/Images"
-results_root = r"D:/aMaster/LNDb_code/Results/vae_resluts"
-vae_model_path = r"D:/aMaster/LNDb_code/Results/vae_resluts/vae_model_fold0.pth"
-latent_save_dir = r"D:/aMaster/LNDb_code/Data/Latent"
+meta_file = r"D:/aMaster/thesis_dataset/LNDb Dataset/Meta/meta_mal_ben.csv"
+image_dir = r"D:/aMaster/thesis_dataset/LNDb Dataset/Images"
+vae_model_path = r"D:/aMaster/LNDb_code/Results_10fold_GCBlock/vae_resluts/test/vae_model_fold0.pth"
+latent_save_dir = r"D:/aMaster/LNDb_code/Results_10fold_GCBlock/Latent/test"
 os.makedirs(latent_save_dir, exist_ok=True)
 
-# 读取meta信息，选择需要提取latent的所有数据，这里示范用所有数据，或你可改为train/val
 meta_df = pd.read_csv(meta_file)
 meta_df["image_path"] = meta_df["original_image"].apply(lambda x: os.path.join(image_dir, x + ".npy"))
 
@@ -41,8 +40,13 @@ def extract_latents_single(model, dataloader, device):
     latents = []
     with torch.no_grad():
         for batch in dataloader:
-            batch = batch.float().to(device)
-            _, mu, _ = model(batch)
+            if isinstance(batch, (list, tuple)):  # 有 label 的情况
+                imgs = batch[0]
+            else:  # 纯图像
+                imgs = batch
+            imgs = imgs.float().to(device)
+
+            _, mu, _, _ = model(imgs) # 有标签对比学习需要加一个横杠
             mu = mu.view(mu.size(0), -1)  # 展平
             latents.append(mu.cpu().numpy())
     return np.concatenate(latents, axis=0)

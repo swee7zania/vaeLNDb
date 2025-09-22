@@ -19,82 +19,80 @@ class Trainer:
     
     # --------------- Main training function 主训练函数 --------------- 
     def train_model(self, model, lr, epochs, train_loader, val_loader):
-        # Store loss and SSIM scores 存储损失和SSIM
-        train_losses, val_losses, ssim_score_list = [], [], []
-        # Use Adam optimizer 使用Adam优化器
+        train_losses, val_losses, class_train_losses = [], [], []
+        ssim_score_list, class_val_losses = [], []
+    
         optimiser = optim.Adam(model.parameters(), lr=lr)
-        # Reduce LR if validation loss plateaus 学习率调度器：验证损失不下降则降低学习率
-        scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(optimiser, mode='min', factor=0.5, patience=20, 
-                                                               threshold=0.001, threshold_mode='abs')
-        # For early stopping 早停计数器
+        scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
+            optimiser, mode='min', factor=0.5, patience=20, threshold=0.001, threshold_mode='abs'
+        )
+    
         counter = 0
-        
-        # Train model over several epochs 在多个epoch上训练模型
+    
         for epoch in range(1, epochs + 1):
-            # Train for one epoch and evaluate 训练一个epoch并评估
-            train_loss, ssim_score, kld = self.train(model, epoch, epochs, optimiser, train_loader)
-            val_loss, val_ssim = self.validate(model, epoch, val_loader)
+            # ======== Training ========
+            train_loss, ssim_score, kld, class_loss = self.train(model, epoch, epochs, optimiser, train_loader)
             
-            # Update LR based on train loss 根据训练损失更新学习率
+            # ======== Validation ========
+            val_loss, val_ssim, val_class_loss = self.validate(model, epoch, val_loader)
+    
+            # Scheduler & early stopping
             scheduler.step(train_loss)
             counter = self.early_stopping(counter, train_loss, val_loss, min_delta=1)
-            
-            # If the training is stopped early due to continuous overfitting or loss is NaN
-            # 连续过拟合或损失为NaN则提前停止训练
+    
             if counter > 25:
                 print('[VAE Trainer] Early stopping triggered at epoch:', epoch)
                 break
-
+    
             if math.isnan(train_loss):
                 print('[VAE Trainer] Training stopped due to infinite loss')
                 break
-            
-            # Record metrics 记录训练指标
+    
+            # ======== Record losses ========
             train_losses.append(train_loss)
             val_losses.append(val_loss)
+            class_train_losses.append(class_loss)
+            class_val_losses.append(val_class_loss)
             ssim_score_list.append(ssim_score)
-        
-        return train_losses, val_losses, ssim_score_list
     
+        return train_losses, val_losses, ssim_score_list, class_train_losses, class_val_losses
+
     
     # --------------- Single epoch training function 单个epoch的训练过程 --------------- 
     def train(self, model, epoch, epochs, optimiser, train_loader):
         model.train()
-        train_loss, beta_train_loss, supcon_total = 0, 0, 0
+        
+        train_loss, beta_train_loss, class_train_loss = 0, 0, 0
         ssim_list = []
-    
+        
         print(f'[VAE Trainer] Train Epoch: {epoch} / {epochs}')
-
-        for batch_idx, (data, labels) in enumerate(train_loader):
+        
+        for batch_idx, (data, labels) in enumerate(train_loader):  # 修改这里，获取标签
             if (batch_idx + 1) % 50 == 0 or batch_idx == 0 or (batch_idx + 1) == len(train_loader):
                 print(f"[VAE Trainer - Batch {batch_idx+1}] In progress...")
-    
+            
             data = data.float().to(self.device)
-            labels = labels.long().to(self.device)
-    
+            labels = labels.long().to(self.device)  # 分类标签
+            
             optimiser.zero_grad()
-            recon_batch, mu, logvar, z_norm = model(data)
-    
-            loss, recon_loss, kld, ssim_score, pure_loss, supcon_loss = model.loss_function(
-                recon_batch, data, mu, logvar, z_norm, epoch, self.params, labels
-            )
-    
+            
+            recon_batch, mu, logvar, class_logits = model(data)  # 假设 forward 返回分类logits
+            
+            # loss_function 返回总loss、重建loss、KL、SSIM、纯loss、分类loss
+            loss, recon_loss, kld, ssim_score, pure_loss, class_loss = model.loss_function(
+                recon_batch, data, mu, logvar, class_logits, labels, epoch, self.params)
+            
+            ssim_list.append(ssim_score.item())
+            
             loss.backward()
             optimiser.step()
-    
-            # 记录
+            
             train_loss += pure_loss.item()
             beta_train_loss += loss.item()
-            supcon_total += supcon_loss.item() if isinstance(supcon_loss, torch.Tensor) else 0
-            ssim_list.append(ssim_score.item())
-    
-        print(f"Epoch {epoch} | Recon+KL Loss: {train_loss/len(train_loader):.4f} | "
-              f"Beta VAE Loss: {beta_train_loss/len(train_loader):.4f} | "
-              f"SupCon Loss: {supcon_total/len(train_loader):.4f} | "
-              f"Avg SSIM: {sum(ssim_list)/len(ssim_list):.4f}")
-
-            # if math.isnan(loss):
-            #     break
+            class_train_loss += class_loss.item()  # 分类损失累计
+            
+            if math.isnan(loss):
+                break
         
         # Visualize real, reconstructed, and generated images 可视化真实图像、重建图像和合成图像
         if((epoch%50==1) or (epoch < 5) or (epoch==epochs-1)):
@@ -126,64 +124,50 @@ class Trainer:
             plt.close()
             # plt.show()
         
-        # Compute average losses 计算平均损失
+        # 计算平均值
         train_loss /= len(train_loader.dataset)
         beta_train_loss /= len(train_loader.dataset)
-        # Compute mean SSIM 计算平均SSIM
+        class_train_loss /= len(train_loader.dataset)
         ssim_mean = np.mean(ssim_list)
         
-        # print('====> Epoch {}: Average Train Loss: {:.4f}'.format(epoch, train_loss))
-        # print('====> Average Beta Train Loss: {:.4f}'.format(beta_train_loss))
-        # print('====> Average Train SSIM: {:.4f}'.format(ssim_mean))
-
-        return train_loss, ssim_mean, kld
-    # Model evaluation function 模型评估函数
+        return train_loss, ssim_mean, kld, class_train_loss
     
     
     # --------------- Single epoch evaluation function 单个epoch的评估过程 --------------- 
     def validate(self, model, epoch, val_loader):
-        # Set model to evaluation mode 启用评估模式
         model.eval()
-        # Initialize accumulators 初始化损失和SSIM的累加器
-        val_loss, beta_val_loss = 0, 0
+        val_loss, beta_val_loss, class_val_loss = 0, 0, 0
         ssim_list = []
         
-        # Disable gradient calculation for evaluation
-        # 在评估模式下禁用梯度计算以节省显存并提升推理效率
         with torch.no_grad():
-            # Loop through val data 遍历整个测试集
-            for i, (data, labels) in enumerate(val_loader):
+            for i, (data, labels) in enumerate(val_loader):  # 获取标签
                 data = data.float().to(self.device)
-                labels = labels.to(self.device)
+                labels = labels.long().to(self.device)
                 
                 # ======== Forward Pass ========
-                recon_batch, mu, logvar, z_norm = model(data)
+                recon_batch, mu, logvar, class_logits = model(data)  # 假设 forward 返回分类logits
                 
                 # ======== Loss Calculation ========
-                valloss, recon_loss, kld, ssim_score, pure_loss, supcon_loss = model.loss_function(
-                    recon_batch, data, mu, logvar, z_norm, epoch, self.params, labels
-                )
+                valloss, recon_loss, kld, ssim_score, pure_loss, class_loss = model.loss_function(
+                    recon_batch, data, mu, logvar, class_logits, labels, epoch, self.params)
                 
                 # Accumulate loss and SSIM
                 val_loss += pure_loss.item()
                 beta_val_loss += valloss.item()
+                class_val_loss += class_loss.item()  # 累计分类损失
                 ssim_list.append(ssim_score.item())
-
+                
                 if math.isnan(valloss):
                     break
         
-        # Normalize loss by total number of samples
-        # 将累加的总损失除以测试样本数量，得到平均损失
+        # Compute average losses
         val_loss /= len(val_loader.dataset)
         beta_val_loss /= len(val_loader.dataset)
+        class_val_loss /= len(val_loader.dataset)
         ssim_mean = np.mean(ssim_list)
         
-        # Print evaluation results 打印评估指标
-        # print('====> Pure Val Loss: {:.4f}'.format(val_loss))
-        # print('====> Beta Val Loss: {:.4f}'.format(beta_val_loss))
-        # print('====> Average Val SSIM: {:.4f}'.format(ssim_mean))
-        
-        return val_loss, ssim_mean
+        return val_loss, ssim_mean, class_val_loss
+
     
     # Early stopping logic 简单早停机制
     def early_stopping(self, counter, train_loss, val_loss, min_delta):
@@ -202,7 +186,7 @@ class Trainer:
             print(f"[VAE Trainer] Data file {model_path} not found. Skipping plot generation.")
             return
 
-        data = torch.load(model_path, weights_only=True)
+        data = torch.load(model_path)
         loss = data["train_losses"]
         val_loss = data["val_losses"]
         

@@ -7,9 +7,9 @@ import matplotlib.pyplot as plt
 from sklearn.ensemble import RandomForestRegressor
 
 # 路径配置
-latent_dir = r"D:/aMaster/LNDb_code/Data/Latent"
-meta_file = r"D:/aMaster/LNDb_code/Data/Meta/meta_mal_ben.csv"
-shap_save_dir = r"D:/aMaster/LNDb_code/Results/SHAP_results"
+meta_file = r"D:/aMaster/thesis_dataset/LNDb Dataset/Meta/meta_mal_ben.csv"
+latent_dir = r"D:/aMaster/LNDb_code/Results_10fold_GCBlock/Latent_log/test"
+shap_save_dir = r"D:/aMaster/LNDb_code/Results_10fold_GCBlock/SHAP_results/test"
 os.makedirs(shap_save_dir, exist_ok=True)
 
 # 读标签文件
